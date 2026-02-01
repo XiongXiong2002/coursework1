@@ -1,0 +1,188 @@
+Persistence_Module 使用说明（对外接口）
+
+只需要使用 interface.py 中的 Persistence_Module
+其他模块为内部实现，请勿直接调用。
+
+✅ 初始化
+pm = Persistence_Module(table)
+
+
+table：系统当前的内存状态表（dict 或自定义对象）
+
+可选参数一般不用动：
+
+pm = Persistence_Module(
+    table,
+    max_batch=10,
+    max_wait=0.1,
+    max_queue_size=1000,
+    counter=0,注意，这里再重新启动后需要从恢复功能中获得的最新的counter值再传入
+    log_id=0这里同上，获取最新的log_id值
+)
+
+▶️ 启动模块（必须）
+await pm.start()
+
+
+开启自动快照：
+
+await pm.start(enable_snapshot_loop=True)
+
+
+常用配置：
+
+📩 发送需要持久化的消息（核心接口）
+await pm.append(message)
+
+
+含义：
+
+👉 向持久化模块发送一条需要记录到日志中的事件消息
+👉 模块会异步写入 log 文件并维护顺序编号
+
+⚠️ 不是立即写盘完成（后台批量写）
+
+所有需要持久化的事件都必须通过这个接口发送。
+
+所有事件都必须通过这个方法写入。
+
+📸 手动快照（可选）
+await pm.snapshot_once()
+
+⛔ 停机
+await pm.stop()
+
+
+停机时强制做一次最终快照：
+
+await pm.stop(final_snapshot=True)
+
+⚠️ 可能抛出的异常（必须处理）
+writein_error
+
+可能来源：
+
+写日志失败
+
+队列满
+
+快照失败
+
+👉 出现该异常说明持久化系统已不可用，应立即暂停系统或停机。
+
+asyncio.QueueFull
+
+含义：
+
+持久化进入错误状态，拒绝再接收写入
+
+👉 同样应立即停机或进入降级处理。
+
+📌 使用顺序（必须遵守）
+pm = Persistence_Module(table)
+
+await pm.start()
+
+await pm.append(...)
+
+await pm.append(...)
+
+await pm.stop()
+
+
+（不要在 start 之前 append）
+
+🧪 测试状态
+
+接口功能均已通过自动化测试：
+
+写入正常
+
+快照正常
+
+异常可触发并可感知
+
+
+
+
+Recover 使用说明（恢复接口）
+
+用于系统重启 / 崩溃后，从快照和日志中恢复状态，并找出需要补做的事件。
+
+✅ 初始化
+r = Recover(
+    snapshot_path="snapshots/snapshot.json",
+    log_dir="logs"
+)
+
+
+一般用默认路径即可。
+
+▶️ 执行恢复（核心方法）
+log_id, next_counter, need_detect, need_alert = r.recover_sync()
+
+📤 返回结果含义
+1️⃣ log_id
+
+当前使用的日志文件编号：
+
+👉 表示正在使用的是：
+
+logs/log_<log_id>.jsonl
+
+2️⃣ next_counter
+
+下一条日志应使用的 counter 编号：
+
+👉 启动持久化模块时传回去即可：
+
+pm = Persistence_Module(table, counter=next_counter, log_id=log_id)
+
+3️⃣ need_detect
+
+需要重新执行检测流程的事件列表：
+
+格式：
+
+[(event_id, user_id), ...]
+
+4️⃣ need_alert
+
+需要重新执行报警流程的事件列表：
+
+格式：
+
+[(event_id, user_id), ...]
+
+⚠️ 可能抛出的异常
+RuntimeError
+
+情况：
+
+Snapshot file does not exist.
+
+
+含义：
+
+👉 系统从未生成过快照或快照丢失
+👉 无法恢复，应走初始化流程
+
+📌 推荐使用流程（恢复 + 启动）
+r = Recover()
+
+log_id, next_counter, need_detect, need_alert = r.recover()
+
+pm = Persistence_Module(
+    table,
+    counter=next_counter,
+    log_id=log_id
+)
+
+await pm.start(enable_snapshot_loop=True)
+
+
+然后：
+
+对 need_detect 重新做检测
+
+对 need_alert 重新发报警

@@ -1,0 +1,183 @@
+Persistence_Module Usage Guide (External Interface)
+
+Only use Persistence_Module from interface.py.
+Other modules are internal implementations; do not call them directly.
+
+✅ Initialization
+pm = Persistence_Module(table)
+
+
+table: The system's current memory state table (dict or custom object)
+
+Optional parameters are generally untouched:
+
+pm = Persistence_Module(
+    table,
+    max_batch=10,
+    max_wait=0.1,
+    max_queue_size=1000,
+    counter=0, Note: After restart, the latest counter value must be obtained from the recovery function and passed here
+    log_id=0, Note: Similarly, obtain the latest log_id value
+)
+
+▶️ Start the module (required)
+await pm.start()
+
+
+Enable automatic snapshots:
+
+await pm.start(enable_snapshot_loop=True)
+
+
+Common configurations:
+
+📩 Send messages requiring persistence (core interface)
+await pm.append(message)
+
+Meaning:
+
+👉 Dispatch an event message to the persistence module for logging
+👉 The module asynchronously writes to the log file and maintains sequential numbering
+
+⚠️ Not immediately written to disk (batches written in the background)
+
+All events requiring persistence must be sent through this interface.
+
+📸 Manual snapshot (optional)
+await pm.snapshot_once()
+
+⛔ Shutdown
+await pm.stop()
+
+
+Force a final snapshot during shutdown:
+
+await pm.stop(final_snapshot=True)
+
+⚠️ Potential Exceptions (Must Be Handled)
+writein_error
+
+Possible causes:
+
+Log writing failure
+
+Queue full
+
+Snapshot failure
+
+👉 This exception indicates the persistence system is unavailable. Immediately pause or shut down the system.
+
+asyncio.QueueFull
+
+Meaning:
+
+Persistence entered an error state and refuses further writes
+
+👉 Similarly, immediately shut down or initiate degradation handling.
+
+📌 Usage Order (Mandatory)
+pm = Persistence_Module(table)
+
+await pm.start()
+
+await pm.append(...)
+
+await pm.append(...)
+
+await pm.stop()
+
+
+(Do not append before start)
+
+🧪 Test Status
+
+All interface functions have passed automated testing:
+
+Writes normal
+
+Snapshots normal
+
+Exceptions can be triggered and detected
+
+
+
+
+Recover Usage Guide (Recovery Interface)
+
+Used to restore system state from snapshots and logs after a reboot or crash, and identify events requiring backfilling.
+
+✅ Initialization
+r = Recover(
+    snapshot_path="snapshots/snapshot.json",
+    log_dir="logs")
+
+
+Default paths are generally sufficient.
+
+▶️ Execute Recovery (Core Method)
+log_id, next_counter, need_detect, need_alert = r.recover_sync()
+
+📤 Return Value Explanation
+1️⃣ log_id
+
+Current log file ID in use:
+
+👉 Indicates the file being used is:
+
+logs/log_<log_id>.jsonl
+
+2️⃣ next_counter
+
+Counter number for the next log entry:
+
+👉 Pass this back when initializing the persistence module:
+
+pm = Persistence_Module(table, counter=next_counter, log_id=log_id)
+
+3️⃣ need_detect
+
+List of events requiring re-execution of the detection process:
+
+Format:
+
+[(event_id, user_id), ...]
+
+4️⃣ need_alert
+
+List of events requiring re-execution of the alerting process:
+
+Format:
+
+[(event_id, user_id), ...]
+
+⚠️ Potential Exceptions
+RuntimeError
+
+Scenario:
+
+Snapshot file does not exist.
+
+
+Meaning:
+
+👉 The system has never generated a snapshot or the snapshot is missing
+👉 Recovery is impossible; initialization process should be followed
+
+📌 Recommended workflow (Recovery + Startup)
+r = Recover()
+
+log_id, next_counter, need_detect, need_alert = r.recover()
+
+pm = Persistence_Module(
+    table,
+    counter=next_counter,
+    log_id=log_id)
+
+
+await pm.start(enable_snapshot_loop=True)
+
+Then:
+
+Re-run detection for `need_detect`
+
+Re-send alerts for `need_alert`
